@@ -1,6 +1,6 @@
 ---
 name: task
-description: Create GitHub issues on the repository's Project v2 board from the current conversation, or execute one issue end to end — tests first, own worktree and branch, pull request, card moved to In review. Use when the user invokes /task new, asks to turn a decision into engineering tasks, or invokes /task <number> to implement an existing task.
+description: Create GitHub issues on the repository's Project v2 board from the current conversation, or execute one issue end to end — tests first, own worktree and branch, the app's screens validated on the virtual iPhone with screenshots for UI tasks, pull request, card moved to In review. Use when the user invokes /task new, asks to turn a decision into engineering tasks, or invokes /task <number> to implement an existing task.
 ---
 
 # Task
@@ -99,10 +99,14 @@ backend checks and the pull-request body.
 7. **Refactor under the gate.** `make complexity` must pass — gocognit below 15, gocyclo below 10.
    Extract helpers or rename; do not add `//nolint` and do not raise the thresholds. Tests stay green
    after every step.
-8. **Verify.** All of `make test`, `make lint`, `make complexity`, `go test -race ./...` and
-   `go build ./...` inside `backend/`. Start Postgres with `make compose-up` when the task touches
-   store, migrations or queue integration, and shut down only what this session started
-   (`make compose-down` when it was not already running).
+8. **Verify.** A `backend/` task runs all of `make test`, `make lint`, `make complexity`,
+   `go test -race ./...` and `go build ./...`. A task that touches the app (`ios/`) also runs the
+   device validation in [references/DEVICE-VALIDATION.md](references/DEVICE-VALIDATION.md): build the
+   IPA, install it on the virtual iPhone, reach every state the **Critério de aceite** names by tapping
+   and swiping, and attach a screenshot of each to the PR. A compile and a green unit suite are not a
+   render: the screen you did not look at is the screen that ships broken. Start Postgres with
+   `make compose-up` when the task touches store, migrations or queue integration, and shut down only
+   what this session started (`make compose-down` when it was not already running).
 9. **Ship.** Commit with a Conventional Commits message, push the branch and open the PR against the
    base — `main`, or the dependency's branch when stacked — with `Closes #<n>` and the body of
    EXECUTE.md §5. Then move the card:

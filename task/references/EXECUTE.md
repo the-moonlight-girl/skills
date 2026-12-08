@@ -56,13 +56,18 @@ Run everything from `backend/` inside the worktree.
 
 ## 3. Other stacks
 
-Issues outside `backend/` (the iOS app in `frontend/`, docs, protótipo) follow the same shell — issue,
+Issues outside `backend/` (the iOS app in `ios/`, docs, protótipo) follow the same shell — issue,
 worktree, branch, PR, card — but not the Go commands:
 
 - The **Critério de aceite** names the check. Use exactly that, plus whatever the repository already
   wires (`swift test`, `xtool build`, `make`, a script under `scripts/`). Do not invent a test harness.
-- When no automated check exists, say in the PR which behaviour you verified by hand and how; do not
-  present manual checking as a passing suite.
+- A task that touches the app also runs the **device validation** in
+  [DEVICE-VALIDATION.md](DEVICE-VALIDATION.md): install the IPA on the virtual iPhone, reach every state
+  the criterion names by tapping and swiping, and attach a screenshot of each to the PR. A build and a
+  green `swift test` are not a render; the visual and interaction contract only exists on the screen.
+- A behaviour the device cannot exercise (audio output, camera, library, share sheet, real frame time
+  on the guest) is declared **not verified** with the reason and the physical-iPhone steps — never
+  implied to work.
 - The design doc cited in **Contexto** is the contract for visuals and interaction, as the API spec is
   for endpoints.
 
@@ -111,6 +116,8 @@ cat >"$body" <<'EOF'
 - `make lint` — <resultado>
 - `make complexity` — <resultado>
 - `go test -race ./...` — <resultado>
+- `xtool dev build --ipa` — <resultado>                    (app tasks)
+- telas no vphone — <n> prints em validation/<issue>/, <quais estados>   (app tasks)
 
 Closes #<n>
 EOF

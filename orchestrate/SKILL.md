@@ -120,12 +120,19 @@ Trust nothing the agent says about its own work. For every completed execution:
 3. **Gate, reproduced by you** — in the issue's worktree (`../mia-task-<issue>`):
    `make test`, `make lint`, `make complexity`, `go test -race ./...`, `go build ./...` for backend;
    for another stack, the check named in the **Critério de aceite**. The agent's word is not the gate.
-4. **Scope** — the diff stays inside the **Todo** and **Contexto** of the issue: no unrelated
+4. **Device evidence, for an app task** — the PR must list a screenshot of every state the criterion
+   names, taken on the virtual iPhone, with the tap sequence that reached them; the images live in the
+   worktree under `validation/<issue>/`. Open them and read them: is the primary action pinned where the
+   criterion says, does the sheet close, is the
+   particle field visible, is the screen showing real backend data rather than an error state? A green
+   `xtool dev build --ipa` with no screenshot is a failed review, not a passed one. Reproduce one
+   interaction yourself when the claim is load-bearing (`qmp.py shot` before and after a tap).
+5. **Scope** — the diff stays inside the **Todo** and **Contexto** of the issue: no unrelated
    refactors, no new dependency nobody asked for, no secret, no `.env`.
-5. **Board** — the card is **In review**, the PR is linked to the issue, and nothing was merged or
+6. **Board** — the card is **In review**, the PR is linked to the issue, and nothing was merged or
    pushed to `main`.
-6. **Cleanup** — no server, database or tunnel left running by the agent; the worktree stays for the
-   review.
+7. **Cleanup** — no server, database or tunnel left running by the agent; the worktree stays for the
+   review. The virtual iPhone may stay up for the next round; say so in the report.
 
 ## 7. Request adjustment
 

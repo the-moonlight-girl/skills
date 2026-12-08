@@ -14,6 +14,11 @@ Scope and rules:
 - The issue's Contexto is the boundary; the Todo is the checklist; the Critério de aceite is the
   contract. Do not expand it, do not refactor code the issue does not name.
 - Tests come first and stay untouched while you make them pass. Never edit a test to go green.
+- For an app task (`ios/`), the gate includes the device validation of the `task` skill's
+  references/DEVICE-VALIDATION.md: build the IPA, install it on the virtual iPhone, reach every state
+  the criterion names by tapping and swiping, and attach a screenshot of each to the PR. A build is
+  not a render; if the guest cannot exercise a behaviour (audio, camera, library, share sheet, real
+  frame time) say so explicitly instead of implying it works.
 - The PR base is the one above. When it is a `feat/<dep>-<slug>` branch the PR is stacked: target that
   branch, never `main`, and put `Base: #<dep> (`<branch>`). Retarget to main when #<dep> merges.` right
   before the `Closes #<issue>` trailer.
