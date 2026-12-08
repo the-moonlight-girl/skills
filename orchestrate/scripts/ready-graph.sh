@@ -2,13 +2,24 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: ready-graph.sh [project-number]" >&2
+  echo "usage: ready-graph.sh [--json] [project-number]" >&2
   exit 2
 }
 
-[[ $# -le 1 ]] || usage
+json_mode=0
+project=
+for arg in "$@"; do
+  case $arg in
+    --json) json_mode=1 ;;
+    -*) usage ;;
+    *)
+      [[ -z $project ]] || usage
+      project=$arg
+      ;;
+  esac
+done
 
-project=${1:-${TASK_PROJECT_NUMBER:-}}
+project=${project:-${TASK_PROJECT_NUMBER:-}}
 
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 owner=${repo%%/*}
@@ -28,7 +39,7 @@ issues=$(gh issue list --repo "$repo" --state all --limit 500 --json number,titl
 items=$(gh project item-list "$project" --owner "$owner" --format json --limit 200)
 prs=$(gh pr list --repo "$repo" --state open --limit 200 --json number,headRefName,baseRefName,body)
 
-rows=$(jq -r --argjson items "$items" --argjson prs "$prs" '
+enriched=$(jq -c --argjson items "$items" --argjson prs "$prs" '
   ($items.items
     | map(select(.content.number != null)
           | {key: (.content.number | tostring), value: (.status // "Backlog")})
@@ -50,31 +61,41 @@ rows=$(jq -r --argjson items "$items" --argjson prs "$prs" '
 
   | ($issues | map({key: (.number | tostring), value: .status}) | from_entries) as $status
 
-  | $issues[]
-  | . + {deps: ([ (.body // "")
-                  | split("\n")[]
-                  | select(test("^\\*\\*Depende de:\\*\\*"; "i"))
-                  | [scan("#[0-9]+")] ]
-                | flatten
-                | map(ltrimstr("#") | tonumber))}
-  | . + {depinfo: [ .deps[] as $d
-                    | {n: $d,
-                       status: ($status[$d | tostring] // "—"),
-                       pr: ($prmap[$d | tostring] // null)} ]}
-  | . + {missing:  [ .depinfo[] | select(.status != "Done" and .pr == null) ],
-         unmerged: [ .depinfo[] | select(.status != "Done" and .pr != null) ]}
-  | . + {signal: (if .status != "Ready" then "wait"
-                  elif (.missing | length) > 0 then "blocked"
-                  elif (.unmerged | length) > 1 then "blocked"
-                  elif (.unmerged | length) == 1 then "stackable"
-                  else "runnable" end)}
-  | . + {base: (if .signal == "runnable" then "main"
-                elif .signal == "stackable" then .unmerged[0].pr.branch
-                else "-" end)}
-  | . + {why: (if .signal != "blocked" then "-"
-               elif (.missing | length) > 0 then "missing " + (.missing | map("#" + (.n | tostring)) | join(", "))
-               else "two unmerged deps" end)}
-  | select(.state == "OPEN")
+  | [ $issues[]
+      | . + {deps: ([ (.body // "")
+                      | split("\n")[]
+                      | select(test("^\\*\\*Depende de:\\*\\*"; "i"))
+                      | [scan("#[0-9]+")] ]
+                    | flatten
+                    | map(ltrimstr("#") | tonumber))}
+      | . + {depinfo: [ .deps[] as $d
+                        | {n: $d,
+                           status: ($status[$d | tostring] // "—"),
+                           pr: ($prmap[$d | tostring] // null)} ]}
+      | . + {missing:  [ .depinfo[] | select(.status != "Done" and .pr == null) ],
+             unmerged: [ .depinfo[] | select(.status != "Done" and .pr != null) ]}
+      | . + {signal: (if .status != "Ready" then "wait"
+                      elif (.missing | length) > 0 then "blocked"
+                      elif (.unmerged | length) > 1 then "blocked"
+                      elif (.unmerged | length) == 1 then "stackable"
+                      else "runnable" end)}
+      | . + {base: (if .signal == "runnable" then "main"
+                    elif .signal == "stackable" then .unmerged[0].pr.branch
+                    else "-" end)}
+      | . + {why: (if .signal != "blocked" then "-"
+                   elif (.missing | length) > 0 then "missing " + (.missing | map("#" + (.n | tostring)) | join(", "))
+                   else "two unmerged deps" end)}
+      | . + {pr: ($prmap[(.number | tostring)] // null)}
+      | select(.state == "OPEN")
+    ]
+' <<<"$issues")
+
+if ((json_mode)); then
+  printf '%s\n' "$enriched"
+  exit 0
+fi
+
+rows=$(jq -r '.[]
   | [ "#" + (.number | tostring),
       .status,
       (if (.deps | length) == 0 then "-" else (.deps | map("#" + tostring) | join(", ")) end),
@@ -83,8 +104,7 @@ rows=$(jq -r --argjson items "$items" --argjson prs "$prs" '
       .why,
       (.title | gsub("\t"; " "))
     ]
-  | @tsv
-' <<<"$issues")
+  | @tsv' <<<"$enriched")
 
 printf 'ISSUE\tSTATUS\tDEPS\tSIGNAL\tBASE\tWHY\tTITLE\n'
 [[ -n $rows ]] && printf '%s\n' "$rows"

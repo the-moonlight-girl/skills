@@ -17,6 +17,9 @@ Scope and rules:
 - The PR base is the one above. When it is a `feat/<dep>-<slug>` branch the PR is stacked: target that
   branch, never `main`, and put `Base: #<dep> (`<branch>`). Retarget to main when #<dep> merges.` right
   before the `Closes #<issue>` trailer.
+- In a drain the base can be a task this issue does not depend on (the chain tip). Then use
+  `Base: #<prev> (<branch>). Stack: <chain>; retarget to main as the stack merges.` and still finish
+  with `Closes #<issue>` — the base is the stack, not a second parent of this task.
 - Never merge, never push to main, never move the card to Done.
 - Leave no server, database, container or tunnel running when you finish.
 - Do not edit .docs/ task material and do not touch unrelated changes.

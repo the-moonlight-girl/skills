@@ -1,6 +1,6 @@
 ---
 name: orchestrate
-description: Orchestrate agents over the Project v2 board — build the dependency graph of Ready issues, launch one task-executor subagent per unblocked issue with /task, review each result independently, request fixes, and unblock implementers. Use when the user invokes /orchestrate or asks to run several ready tasks with agents.
+description: Orchestrate agents over the Project v2 board — build the dependency graph of Ready issues, launch one task-executor subagent per unblocked issue with /task, review each result independently, request fixes, and unblock implementers. A drain run keeps launching until no Ready issue is left without a pull request. Use when the user invokes /orchestrate or asks to run several ready tasks with agents.
 ---
 
 # Orchestrate
@@ -19,6 +19,8 @@ The board is the queue; the issues are the specs. This skill runs ready issues t
 - `/orchestrate` — build the graph, show the plan and wait for confirmation before launching.
 - `/orchestrate --go` — same, launching immediately when the plan is unambiguous (all deps closed,
   write scopes disjoint); it still stops on a blocked or ambiguous graph.
+- `/orchestrate --drain` — the standing order of §9: keep launching, reviewing and chaining until no
+  **Ready** issue is left without a pull request. It never asks per round.
 - `/orchestrate <n> [<m>…]` — restrict to those issues; their blockers still apply.
 - `/orchestrate status` — list the running agents, their issues and PRs, without launching anything.
 - `/orchestrate` with no board in reach — report the failing `gh` command and stop.
@@ -29,6 +31,7 @@ From the repository root of the main checkout:
 
 ```bash
 bash scripts/ready-graph.sh            # issue, status, deps, signal, base
+bash scripts/drain-order.sh            # only for a drain: the chain to execute (§9)
 gh pr list --state open --json number,headRefName,baseRefName,title
 git status --porcelain --untracked-files=no
 ```
@@ -49,7 +52,8 @@ git status --porcelain --untracked-files=no
   PR.** With an open PR the dependent task is **stackable**: it starts from that branch and its PR
   targets that branch instead of `main`. That is how a chain advances without waiting for merges.
 - **One unmerged dependency per stack.** Two open dependency PRs would need a branch of a branch: treat
-  the issue as blocked, report the ordering question, and let the user choose.
+  the issue as blocked, report the ordering question, and let the user choose — unless the run is a
+  drain, which linearizes the whole queue into one chain and so carries every parent in its base (§9).
 - **Cycles and self-references** stop the run and get reported, never guessed around.
 - **Write scopes**: two tasks that name the same package or directory in the **Todo** (for example both
   touch `backend/internal/httpapi/`) must not run together, even when the graph allows it.
@@ -66,7 +70,8 @@ Show the user a compact plan:
 
 Then state the batch: which issues start, their base branch, how many agents run at once (**2 by
 default, never more than 3**), and why the chosen ones are disjoint. Without `--go`, ask before
-launching; a bare `/orchestrate` never spawns an agent on its own.
+launching; a bare `/orchestrate` never spawns an agent on its own. A `--drain` run skips this step:
+it launches from the chain order and keeps going (§9).
 
 ## 4. Launch
 
@@ -153,7 +158,43 @@ initiative:
    real conflict, that is new work: send it back to the executor with `send_message` instead of fixing
    it in the orchestrator.
 
-## 9. Report
+## 9. Drain until Ready is empty (--drain)
+
+`--drain` is a standing order rather than a batch: keep launching until **no Ready issue is left
+without an open PR**. A board whose tasks fan in cannot be drained with independent stacks — a task
+with two unmerged parents needs both in its base — so the drain linearizes the queue instead of
+stopping on every fan-in.
+
+- **Order** comes from `bash scripts/drain-order.sh`: the Ready issues that have no PR yet, in
+  topological order, one per line (`#issue<TAB>deps<TAB>title`), then a `chain:` summary, the
+  `in-flight:` issues that already have a PR, and any `blocked:` issue whose dependency is not Ready,
+  Done or backed by a PR. Cycles exit non-zero.
+- **One stack, one executor at a time.** Every task of the drain is cut from the **previous task's
+  branch**, even when the issue does not declare that task as a dependency. That is what makes the
+  chain linear and guarantees a fan-in task starts from a base that contains all of its parents. Two
+  concurrent branches would fork the stack and break the fan-in, so the 2–3 concurrency of §3 applies
+  to `--go` batches, not to a drain.
+- **Base per round**: the head branch of the last PR in the chain while it is open; `main` when that
+  PR was merged mid-drain (the merges are linear, so `main` holds every earlier task). Confirm with
+  `gh pr view <pr> --json state,headRefName`; never infer it from the issue's dependency line.
+- **PR body on an unrelated base**: when the base is a branch the task does not depend on, the body
+  says so — `Base: #<prev> (<branch>). Stack: <chain>; retarget to main as the stack merges.` — right
+  before the `Closes #<issue>` trailer, so the reviewer is not surprised by work it did not reach.
+  The executor writes the body; pass both lines in the launch prompt.
+- **Round loop**: launch the next issue → end the turn → on the completion notification review it
+  (§6) → a defect gets one adjustment round (§7) on the same agent → when the review passes, re-run
+  `drain-order.sh`, pick the new first line and launch it. No plan table and no confirmation request
+  per round: one short line per launch, plus the final table when the queue empties.
+- **Stop and report, never guess**, when:
+  - `drain-order.sh` prints a `blocked:` line, a cycle, or the board/`gh` is unreachable;
+  - a review defect survives one adjustment round;
+  - an executor needs a product decision;
+  - the main checkout is dirty.
+- **Nothing else changes**: a drain still never merges, retargets on its own initiative, pushes to
+  `main`, sets **Done**, closes an issue or deletes a branch. It ends with the whole chain open for
+  the user's review, in merge order.
+
+## 10. Report
 
 End with one table:
 
@@ -172,7 +213,8 @@ for the PRs and issues they name.
 
 - Launch only issues whose dependencies are closed, **Done**, or backed by an open PR (stacked), and
   only with disjoint write scopes.
-- One unmerged dependency per stack; two open dependency PRs are an ordering decision for the user.
+- One unmerged dependency per stack in a batch; a drain is a single linear chain, so a fan-in task
+  stacks on the chain tip (§9).
 - The review is independent: run the commands yourself; do not relay the agent's claims as verified.
 - The orchestrator does not make product decisions and does not expand an issue's scope.
 - No merge, no push to `main`, no **Done**, no branch deletion without the user's explicit request.
