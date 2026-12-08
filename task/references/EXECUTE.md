@@ -14,10 +14,13 @@ In order, and stop at the first contradiction:
    wins over a stale todo item; when the two disagree, say so on the PR and follow the doc.
 3. The code the task touches: the package, its tests, its store interface, the router entry, the
    migration folder. Contracts come from this reading, not from memory.
+4. The `**Depende de:**` line, to fix the base. `main` when every dependency is closed or **Done**; the
+   dependency's head branch when exactly one of them still has an open PR. With two open dependency
+   PRs, stop and report the ordering question instead of inventing a chain.
 
 Then state the plan in one short paragraph: the public surface (route, function, struct, table), the
-tests that prove it, and the files expected to change. If that paragraph needs a product decision the
-issue does not make, ask before coding.
+tests that prove it, the base branch, and the files expected to change. If that paragraph needs a
+product decision the issue does not make, ask before coding.
 
 ## 2. Backend loop (Go)
 
@@ -112,11 +115,27 @@ cat >"$body" <<'EOF'
 Closes #<n>
 EOF
 
-gh pr create --base main --title "<type>(<scope>): <resumo>" --body-file "$body"
+gh pr create --base "$base" --title "<type>(<scope>): <resumo>" --body-file "$body"
 ```
 
 The title follows the repository's commit style (`feat(api): …`, `fix(voices): …`). Do not add the
 issue title verbatim when the change is narrower than it.
+
+### Stacked PR
+
+When the base is a dependency's branch, the PR is stacked and the body says so, right before the
+`Closes` trailer:
+
+```text
+Base: #<dep> (`feat/<dep>-<slug>`). Retarget to main when #<dep> merges.
+Closes #<n>
+```
+
+- The worktree was cut from `origin/<dep-branch>`, so the gate already runs on the dependency's code.
+- One unmerged dependency per stack; with two open dependency PRs, stop and ask which order to follow.
+- After the dependency merges, retarget: `gh pr edit <pr> --base main`. With merge commits the diff
+  stays limited to this task's changes; after a squash merge, rebase onto `main` first.
+- The PRs merge in stack order — dependency first.
 
 ## 6. Close the loop
 
@@ -133,6 +152,7 @@ Stop and ask, rather than improvising:
 
 - the acceptance criteria are missing, contradictory, or need a product decision;
 - the issue is closed or already has a branch or open PR;
+- two dependencies have open PRs at the same time, so the stack order is a decision;
 - the design doc and the issue disagree on a contract;
 - a test must change to proceed (and it is not obviously a typo);
 - the gate needs a decision outside the task — a new dependency, a migration that rewrites data, a

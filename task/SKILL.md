@@ -18,6 +18,8 @@ The issue is the task: its GitHub number is the identity. Nothing is copied into
 - `/task new` — create one or more issues from the current conversation.
 - `/task new <escopo>` — same, restricted to the named scope.
 - `/task <número>` — execute that issue (`/task 21`, `/task #21`, `/task execute 21`).
+- `/task <número> --base <branch>` — execute it stacked on another task's branch; the worktree is cut
+  from that branch and the PR targets it instead of `main`.
 - `/task` with no argument — print the usage above and stop; do not act.
 
 ## Shared setup
@@ -74,36 +76,57 @@ backend checks and the pull-request body.
    issue, or one whose branch/PR already exists, means stop and report. Without **Critério de aceite**,
    ask for the contract instead of inventing one; a **Notas técnicas** question left open gets the same
    treatment.
-2. **Read the contract.** Issue body, the design-doc section it cites, and the code it touches. The
+2. **Check the dependencies.** Read `**Depende de:**` in the body. A dependency is satisfied when its
+   issue is closed, its card is **Done**, or it already has an open PR. In the first two cases the base
+   is `main`; in the third the task is **stacked** on that branch and the base is its head branch. A
+   dependency with no PR and no merge is a blocker: stop and report which one.
+3. **Read the contract.** Issue body, the design-doc section it cites, and the code it touches. The
    `## Contexto` scope is the boundary: anything outside it is out of scope, however tempting.
-3. **Isolate the work.** From a clean, up-to-date `main` in the main checkout:
+4. **Isolate the work.** From a clean checkout in the main repository:
    ```bash
-   bash scripts/start-task.sh <n> "<slug>"
+   bash scripts/start-task.sh <n> "<slug>" [--base <branch>]
    ```
    It asserts clean tracked files and a free branch name, fetches `origin`, creates the worktree
-   `../mia-task-<n>` on `feat/<n>-<slug>` from `origin/main`, and moves the card to **In progress**.
-   From here, every edit and every command runs inside that worktree.
-4. **RED — the test defines the contract.** Write the test first and run it. The failure must prove the
+   `../mia-task-<n>` on `feat/<n>-<slug>` from `origin/<base>` (`main` by default), and moves the card
+   to **In progress**. From here, every edit and every command runs inside that worktree.
+5. **RED — the test defines the contract.** Write the test first and run it. The failure must prove the
    missing behaviour: an assertion failure, or a compile error when the test introduces a new symbol
    (then add the minimal stub until the test compiles and fails on the assertion). Never claim a RED
    that is only a typo or a bad import.
-5. **GREEN — the smallest code that passes.** No extra features, no speculative abstraction, no
+6. **GREEN — the smallest code that passes.** No extra features, no speculative abstraction, no
    widened scope. Tests are the spec now: **never edit a test to make the code pass**. If a test turns
    out to contradict the issue or the design doc, stop and say which one is wrong.
-6. **Refactor under the gate.** `make complexity` must pass — gocognit below 15, gocyclo below 10.
+7. **Refactor under the gate.** `make complexity` must pass — gocognit below 15, gocyclo below 10.
    Extract helpers or rename; do not add `//nolint` and do not raise the thresholds. Tests stay green
    after every step.
-7. **Verify.** All of `make test`, `make lint`, `make complexity`, `go test -race ./...` and
+8. **Verify.** All of `make test`, `make lint`, `make complexity`, `go test -race ./...` and
    `go build ./...` inside `backend/`. Start Postgres with `make compose-up` when the task touches
    store, migrations or queue integration, and shut down only what this session started
    (`make compose-down` when it was not already running).
-8. **Ship.** Commit with a Conventional Commits message, push the branch and open the PR against
-   `main` with `Closes #<n>` and the body of EXECUTE.md §5. Then move the card:
+9. **Ship.** Commit with a Conventional Commits message, push the branch and open the PR against the
+   base — `main`, or the dependency's branch when stacked — with `Closes #<n>` and the body of
+   EXECUTE.md §5. Then move the card:
    ```bash
    bash scripts/task-status.sh <n> "In review"
    ```
-9. **Report** the branch, the PR URL, the checks with their real results, the commit shas and anything
-   left undone.
+10. **Report** the branch, the base, the PR URL, the checks with their real results, the commit shas
+    and anything left undone.
+
+### Stacked pull requests
+
+A stacked PR never waits for its dependency to reach **Done**: it waits for the dependency's PR to be
+opened, then bases on that branch.
+
+- `--base feat/<dep>-<slug>` cuts the worktree from the dependency's branch, so the task already sees
+  that code and its tests.
+- The PR targets the dependency's branch, and its body names the stack:
+  `Base: #<dep> (`feat/<dep>-<slug>`). Retarget to main when #<dep> merges.`
+- Only one unmerged dependency per stack: with two open dependency PRs, the base would have to be a
+  branch of a branch — stop and report instead of guessing an order.
+- When the dependency merges, the dependent PR is retargeted to `main` (`gh pr edit <pr> --base main`).
+  The repository merges with merge commits, so the diff stays clean; if a squash ever lands, rebase the
+  dependent branch onto `main` before retargeting.
+- The stacked PR is reviewed and merged in order: dependency first, dependent after.
 
 Rules that do not bend:
 

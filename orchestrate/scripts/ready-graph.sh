@@ -26,12 +26,22 @@ fi
 
 issues=$(gh issue list --repo "$repo" --state all --limit 500 --json number,title,body,state)
 items=$(gh project item-list "$project" --owner "$owner" --format json --limit 200)
+prs=$(gh pr list --repo "$repo" --state open --limit 200 --json number,headRefName,baseRefName,body)
 
-rows=$(jq -r --argjson items "$items" '
+rows=$(jq -r --argjson items "$items" --argjson prs "$prs" '
   ($items.items
     | map(select(.content.number != null)
           | {key: (.content.number | tostring), value: (.status // "Backlog")})
     | from_entries) as $board
+
+  | ($prs
+     | map(. as $p
+           | ([ ($p.body // "") | scan("(?i)closes #([0-9]+)") ] | flatten | .[0]) as $fromBody
+           | ([ $p.headRefName | scan("^feat/([0-9]+)-") ] | flatten | .[0]) as $fromBranch
+           | $p + {issue: ($fromBody // $fromBranch // null)})
+     | map(select(.issue != null)
+           | {key: .issue, value: {pr: .number, branch: .headRefName, base: .baseRefName}})
+     | from_entries) as $prmap
 
   | [ .[]
       | . + {status: ($board[(.number | tostring)]
@@ -47,21 +57,40 @@ rows=$(jq -r --argjson items "$items" '
                   | [scan("#[0-9]+")] ]
                 | flatten
                 | map(ltrimstr("#") | tonumber))}
-  | . + {blocked: [ .deps[] | select(($status[. | tostring] // "—") != "Done") ]}
+  | . + {depinfo: [ .deps[] as $d
+                    | {n: $d,
+                       status: ($status[$d | tostring] // "—"),
+                       pr: ($prmap[$d | tostring] // null)} ]}
+  | . + {missing:  [ .depinfo[] | select(.status != "Done" and .pr == null) ],
+         unmerged: [ .depinfo[] | select(.status != "Done" and .pr != null) ]}
+  | . + {signal: (if .status != "Ready" then "wait"
+                  elif (.missing | length) > 0 then "blocked"
+                  elif (.unmerged | length) > 1 then "blocked"
+                  elif (.unmerged | length) == 1 then "stackable"
+                  else "runnable" end)}
+  | . + {base: (if .signal == "runnable" then "main"
+                elif .signal == "stackable" then .unmerged[0].pr.branch
+                else "-" end)}
+  | . + {why: (if .signal != "blocked" then "-"
+               elif (.missing | length) > 0 then "missing " + (.missing | map("#" + (.n | tostring)) | join(", "))
+               else "two unmerged deps" end)}
   | select(.state == "OPEN")
   | [ "#" + (.number | tostring),
       .status,
       (if (.deps | length) == 0 then "-" else (.deps | map("#" + tostring) | join(", ")) end),
-      (if (.blocked | length) > 0 then "blocked" elif .status == "Ready" then "runnable" else "wait" end),
+      .signal,
+      .base,
+      .why,
       (.title | gsub("\t"; " "))
     ]
   | @tsv
 ' <<<"$issues")
 
-printf 'ISSUE\tSTATUS\tDEPS\tSIGNAL\tTITLE\n'
+printf 'ISSUE\tSTATUS\tDEPS\tSIGNAL\tBASE\tWHY\tTITLE\n'
 [[ -n $rows ]] && printf '%s\n' "$rows"
 
 printf '\n'
-printf 'runnable: %s\n' "$(awk -F'\t' '$4 == "runnable" { printf "%s ", $1 }' <<<"$rows" | sed 's/ $//')"
-printf 'blocked:  %s\n' "$(awk -F'\t' '$4 == "blocked" { printf "%s(%s) ", $1, $3 }' <<<"$rows" | sed 's/ $//')"
-printf 'waiting:  %s\n' "$(awk -F'\t' '$4 == "wait" { printf "%s ", $1 }' <<<"$rows" | sed 's/ $//')"
+printf 'runnable:  %s\n' "$(awk -F'\t' '$4 == "runnable"  { printf "%s ", $1 }' <<<"$rows" | sed 's/ $//')"
+printf 'stackable: %s\n' "$(awk -F'\t' '$4 == "stackable" { printf "%s(base %s) ", $1, $5 }' <<<"$rows" | sed 's/ $//')"
+printf 'blocked:   %s\n' "$(awk -F'\t' '$4 == "blocked"   { printf "%s(%s) ", $1, $6 }' <<<"$rows" | sed 's/ $//')"
+printf 'waiting:   %s\n' "$(awk -F'\t' '$4 == "wait"      { printf "%s ", $1 }' <<<"$rows" | sed 's/ $//')"

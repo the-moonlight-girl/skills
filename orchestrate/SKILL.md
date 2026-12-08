@@ -28,24 +28,28 @@ The board is the queue; the issues are the specs. This skill runs ready issues t
 From the repository root of the main checkout:
 
 ```bash
-bash scripts/ready-graph.sh            # issues, status, deps, runnable
-gh pr list --state open --json number,headRefName,title
+bash scripts/ready-graph.sh            # issue, status, deps, signal, base
+gh pr list --state open --json number,headRefName,baseRefName,title
 git status --porcelain --untracked-files=no
 ```
 
-- The graph script reads the project from `TASK_PROJECT_NUMBER` or `.github/project.json` and prints one
-  row per open issue with its `**Depende de:**` references.
-- Skip any issue that already has an open PR or a `feat/<n>-*` branch; it is in flight, not ready.
-- A dirty tracked tree in the main checkout stops the run: executors create their worktrees from
-  `origin/main` and expect the main tree clean.
+- The graph script reads the project from `TASK_PROJECT_NUMBER` or `.github/project.json`, prints one row
+  per open issue (`runnable`, `stackable` with its base, `blocked`, `wait`) and maps each open PR back to
+  its issue through the `Closes #n` trailer or the `feat/<n>-` branch.
+- Skip any issue that already has an open PR or a `feat/<n>-*` branch; it is in flight, not queued.
+- A dirty tracked tree in the main checkout stops the run: executors cut their worktrees from
+  `origin/main` or from a dependency branch and expect the main tree clean.
 
 ## 2. Build the graph
 
 - **Edges** come from the `**Depende de:** #n, #m` line, written by the `/task` template. When the line
   is missing, fall back to `#n` references in **Contexto**/**Todo** and label those edges *inferred* in
   the plan.
-- **A dependency is satisfied only when the issue is closed or its card is `Done`.** `In review` means
-  the PR is waiting for the user; it does not unblock a dependent task.
+- **A dependency is satisfied when the issue is closed, its card is `Done`, or it already has an open
+  PR.** With an open PR the dependent task is **stackable**: it starts from that branch and its PR
+  targets that branch instead of `main`. That is how a chain advances without waiting for merges.
+- **One unmerged dependency per stack.** Two open dependency PRs would need a branch of a branch: treat
+  the issue as blocked, report the ordering question, and let the user choose.
 - **Cycles and self-references** stop the run and get reported, never guessed around.
 - **Write scopes**: two tasks that name the same package or directory in the **Todo** (for example both
   touch `backend/internal/httpapi/`) must not run together, even when the graph allows it.
@@ -54,14 +58,15 @@ git status --porcelain --untracked-files=no
 
 Show the user a compact plan:
 
-| issue | status | deps | runs now | reason when it waits |
-| --- | --- | --- | --- | --- |
-| #23 | Ready | — | yes | — |
-| #24 | Ready | #23 | no | #23 is Ready, not Done |
+| issue | status | deps | runs now | base | reason when it waits |
+| --- | --- | --- | --- | --- | --- |
+| #23 | Ready | — | yes | main | — |
+| #24 | Ready | #23 | yes, stacked | `feat/23-ios-scaffold` | #23's PR is open |
+| #26 | Ready | #24, #25 | no | — | two unmerged deps: #24 and #25 |
 
-Then state the batch: which issues start, how many agents run at once (**2 by default, never more than
-3**), and why the chosen ones are disjoint. Without `--go`, ask before launching; a bare `/orchestrate`
-never spawns an agent on its own.
+Then state the batch: which issues start, their base branch, how many agents run at once (**2 by
+default, never more than 3**), and why the chosen ones are disjoint. Without `--go`, ask before
+launching; a bare `/orchestrate` never spawns an agent on its own.
 
 ## 4. Launch
 
@@ -70,6 +75,7 @@ One `agent` call per selected issue, all in a single message so the batch starts
 
 ```text
 Execute a /task #<n>.
+Base: <main | feat/<dep>-<slug>> (stacked on #<dep>).
 ```
 
 …followed by the brief in [references/EXECUTOR-PROMPT.md](references/EXECUTOR-PROMPT.md): the skill owns
@@ -97,12 +103,15 @@ and retry once. Do not fall back to `general-purpose`: it inherits the main mode
 Trust nothing the agent says about its own work. For every completed execution:
 
 1. **PR shape** — `gh pr view <n> --json number,url,baseRefName,headRefName,title,body,state`,
-   `gh pr diff <n>`. Base is `main`, branch is `feat/<issue>-<slug>`, the body closes the issue
-   (`Closes #<issue>`), the title follows Conventional Commits.
+   `gh pr diff <n>`. Branch is `feat/<issue>-<slug>`, the body closes the issue (`Closes #<issue>`)
+   and the title follows Conventional Commits. The base is `main` for a free task, or the dependency's
+   head branch for a stacked one — and when stacked, the body names the stack
+   (`Base: #<dep> (feat/<dep>-<slug>)`).
 2. **Tests first** — the diff adds tests for each acceptance criterion; no assertion was deleted,
    loosened or skipped, no tolerance/threshold moved, no `//nolint`, no test file edited only to match
    the implementation. Check commit order (`git log --reverse --format='%s' --oneline`) and the
-   agent's RED evidence.
+   agent's RED evidence. On a stacked PR, the diff must show only this task's commits on top of the
+   dependency, not the dependency's work again.
 3. **Gate, reproduced by you** — in the issue's worktree (`../mia-task-<issue>`):
    `make test`, `make lint`, `make complexity`, `go test -race ./...`, `go build ./...` for backend;
    for another stack, the check named in the **Critério de aceite**. The agent's word is not the gate.
@@ -129,22 +138,41 @@ send_message(task_id, "Review of PR #<pr> found: 1) <failure> — <command outpu
 - If the issue itself was wrong (missing contract, contradictory acceptance criteria), fix the issue
   first — with the user's agreement — and only then ask for the adjustment.
 
-## 8. Report
+## 8. Retarget the stack
+
+A stacked PR is unblocked by the dependency's PR being **open**, not by its merge. When the user merges
+a dependency, the stack moves up one rung — only on their request, never on the orchestrator's own
+initiative:
+
+1. Confirm the merge landed: `gh pr view <dep-pr> --json state,mergeCommit`.
+2. Retarget each dependent: `gh pr edit <pr> --base main`, then check that `gh pr diff <pr>` now shows
+   only the dependent's own commits. With the repository's merge commits they are already in `main`;
+   after a squash merge, rebase first (`git rebase --onto origin/main <dep-branch-tip> <branch>` in the
+   worktree, `git push --force-with-lease`) and then retarget.
+3. Leave a line in the PR saying the base moved and the stack is now flat. If the retarget creates a
+   real conflict, that is new work: send it back to the executor with `send_message` instead of fixing
+   it in the orchestrator.
+
+## 9. Report
 
 End with one table:
 
-| issue | agent | PR | gate | verdict | next step |
-| --- | --- | --- | --- | --- | --- |
-| #23 | task-4f1c | #41 | green | ok | waiting for your review |
-| #24 | task-9a02 | — | red | needs work | fix requested: … |
+| issue | agent | PR | base | gate | verdict | next step |
+| --- | --- | --- | --- | --- | --- | --- |
+| #23 | task-4f1c | #41 | main | green | ok | waiting for your review |
+| #24 | task-9a02 | #42 | `feat/23-ios-scaffold` | green | ok | stacked on #41 |
+| #26 | task-77bd | — | — | red | needs work | fix requested: … |
 
-Include the branch of each open PR, what was asked of the agents, and anything still running. The
-orchestrator never merges, never pushes to `main`, never closes an issue and never sets **Done** —
-those happen only when the user asks, and then for the PRs and issues they name.
+Include the branch and base of each open PR, what was asked of the agents, which stack each PR belongs
+to and its merge order, and anything still running. The orchestrator never merges, never pushes to
+`main`, never closes an issue and never sets **Done** — those happen only when the user asks, and then
+for the PRs and issues they name.
 
 ## Rules that do not bend
 
-- Launch only issues whose dependencies are closed or **Done**, and only with disjoint write scopes.
+- Launch only issues whose dependencies are closed, **Done**, or backed by an open PR (stacked), and
+  only with disjoint write scopes.
+- One unmerged dependency per stack; two open dependency PRs are an ordering decision for the user.
 - The review is independent: run the commands yourself; do not relay the agent's claims as verified.
 - The orchestrator does not make product decisions and does not expand an issue's scope.
 - No merge, no push to `main`, no **Done**, no branch deletion without the user's explicit request.
